@@ -1,0 +1,83 @@
+# Ultralytics YOLOMM 🚀 RePRF-Net (RGB-D)
+# 论文复刻: "A lightweight RGB-D detection network for small Prunus humilis Bunge targets"
+#           JKSU-CIS 2026, §2.3 RePRF + §2.4 MGCA
+#
+# 与论文 Fig.8 的对应关系:
+#   - Dual-path Backbone     : RGB 路(0-10) + Depth 路(11-21)，浅层不混合
+#   - Progressive Fusion     : P2→P5 逐级融合，Eq.(1)  F_i = Φ_i(Concat(R_i, D_i, down(F_{i-1})))
+#   - Reverse Reinjection    : P3/P4 接收 F5 的上采样回注，Eq.(2)  P^r_j = Ψ_j(Concat(up(F5), F_j))
+#   - MGCA                   : 融合层 P4/P5 使用 C3k2_MGCA（§2.4, Eq.(3)(4)）
+#   - Detection Head         : P3/P4/P5 三尺度，与论文一致
+#
+# 使用方式:
+#   data.yaml 中需声明 modality: {rgb: images, depth: images_depth}
+
+nc: 80 # number of classes
+scales: # model compound scaling constants
+  # [depth, width, max_channels]
+  n: [0.50, 0.25, 1024]
+  s: [0.50, 0.50, 1024]
+  m: [0.50, 1.00, 512]
+  l: [1.00, 1.00, 512]
+  x: [1.00, 1.50, 512]
+
+backbone:
+  # ========== RGB 路径 (0-10) ==========
+  - [-1, 1, Conv, [64, 3, 2], 'A']      # 0  P1/2  RGB 路径起始
+  - [-1, 1, Conv, [128, 3, 2]]          # 1  P2/4
+  - [-1, 2, C3k2, [256, False, 0.25]]   # 2  (RGB_P2)
+  - [-1, 1, Conv, [256, 3, 2]]          # 3  P3/8
+  - [-1, 2, C3k2, [512, False, 0.25]]   # 4  (RGB_P3)
+  - [-1, 1, Conv, [512, 3, 2]]          # 5  P4/16
+  - [-1, 2, C3k2, [512, True]]          # 6  (RGB_P4)
+  - [-1, 1, Conv, [1024, 3, 2]]         # 7  P5/32
+  - [-1, 2, C3k2, [1024, True]]         # 8
+  - [-1, 1, SPPF, [1024, 5]]            # 9
+  - [-1, 2, C2PSA, [1024]]              # 10 (RGB_P5)
+
+  # ========== Depth 路径 (11-21) ==========
+  - [-1, 1, Conv, [64, 3, 2], 'B']      # 11 P1/2  Depth 路径起始
+  - [-1, 1, Conv, [128, 3, 2]]          # 12 P2/4
+  - [-1, 2, C3k2, [256, False, 0.25]]   # 13 (X_P2)
+  - [-1, 1, Conv, [256, 3, 2]]          # 14 P3/8
+  - [-1, 2, C3k2, [512, False, 0.25]]   # 15 (X_P3)
+  - [-1, 1, Conv, [512, 3, 2]]          # 16 P4/16
+  - [-1, 2, C3k2, [512, True]]          # 17 (X_P4)
+  - [-1, 1, Conv, [1024, 3, 2]]         # 18 P5/32
+  - [-1, 2, C3k2, [1024, True]]         # 19
+  - [-1, 1, SPPF, [1024, 5]]            # 20
+  - [-1, 2, C2PSA, [1024]]              # 21 (X_P5)
+
+  # ========== 渐进式残差融合 Eq.(1) (22-33) ==========
+  - [[2, 13], 1, Concat, [1]]           # 22 P2 融合输入: RGB_P2 + X_P2
+  - [-1, 2, C3k2, [256, False]]         # 23 F_P2  (i=2)
+  - [-1, 1, Conv, [256, 3, 2]]          # 24 down(F_P2) → P3 尺度
+  - [[4, 15, 24], 1, Concat, [1]]       # 25 P3 融合输入: RGB_P3 + X_P3 + down(F_P2)
+  - [-1, 2, C3k2, [512, False]]         # 26 F_P3  (i=3)
+  - [-1, 1, Conv, [512, 3, 2]]          # 27 down(F_P3) → P4 尺度
+  - [[6, 17, 27], 1, Concat, [1]]       # 28 P4 融合输入: RGB_P4 + X_P4 + down(F_P3)
+  - [-1, 2, C3k2_MGCA, [512, True]]     # 29 F_P4  (i=4, MGCA)
+  - [-1, 1, Conv, [512, 3, 2]]          # 30 down(F_P4) → P5 尺度
+  - [[10, 21, 30], 1, Concat, [1]]      # 31 P5 融合输入: RGB_P5 + X_P5 + down(F_P4)
+  - [-1, 2, C3k2_MGCA, [1024, True]]    # 32 F_P5  (i=5, MGCA)
+  - [-1, 1, C2PSA, [1024]]              # 33 F5 最终融合特征
+
+  # ========== 反向残差回注 Eq.(2) (34-39) ==========
+  - [-1, 1, nn.Upsample, [None, 2, "nearest"]]  # 34 up(F5)
+  - [[-1, 29], 1, Concat, [1]]                  # 35 up(F5) + F_P4
+  - [-1, 2, C3k2, [512, False]]                 # 36 P4^r (j=4)
+  - [-1, 1, nn.Upsample, [None, 2, "nearest"]]  # 37 up(P4^r)
+  - [[-1, 26], 1, Concat, [1]]                  # 38 up(P4^r) + F_P3
+  - [-1, 2, C3k2, [256, False]]                 # 39 P3^r (j=3)
+
+head:
+  # 自底向上 PAN，与标准 YOLO11 检测头一致
+  - [-1, 1, Conv, [256, 3, 2]]                  # 40 P3^r 下采样
+  - [[-1, 36], 1, Concat, [1]]                  # 41 + P4^r
+  - [-1, 2, C3k2, [512, False]]                 # 42 (P4/16-medium)
+
+  - [-1, 1, Conv, [512, 3, 2]]                  # 43
+  - [[-1, 33], 1, Concat, [1]]                  # 44 + F5
+  - [-1, 2, C3k2, [1024, True]]                 # 45 (P5/32-large)
+
+  - [[39, 42, 45], 1, Detect, [nc]]             # 46 Detect(P3, P4, P5)

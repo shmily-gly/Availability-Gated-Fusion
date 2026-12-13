@@ -1,0 +1,53 @@
+# YOLOMM|RTDETRMM 多模态项目,汤圆版权所有,仅限学术用途
+# rtdetr-r18-mm-mid-dinov3-h16plus — RTDETR-r18 Mid Fusion P3/P4/P5
+# RGB/X 槽位: DINOv3 在 'A' 槽（ViT-H+/16 SwiGLU），RT-DETR ResNet 在 'B' 槽
+# Decoder contract: keep RTDETRDecoder inputs as P3/P4/P5.
+# 索引约定: 第 0 层展开为 0-P1(空) 1-P2(空) 2-P3/8 3-P4/16 4-P5/32，其后层索引整体 +4
+
+nc: 80
+scales:
+  l: [1.00, 1.00, 1024]
+
+backbone:
+  - [-1, 1, DINOv3Backbone, ["vith16plus", "weights/dinov3/dinov3_vith16plus_pretrain_lvd1689m-7c1da9a5.pth", 256], 'A'] # 0 -> idx 0-4
+
+  - [-1, 1, ConvNormLayer, [32, 3, 2, None, False, 'relu'], 'B'] # 5-P1/2
+  - [-1, 1, ConvNormLayer, [32, 3, 1, None, False, 'relu']] # 6
+  - [-1, 1, ConvNormLayer, [64, 3, 1, None, False, 'relu']] # 7
+  - [-1, 1, nn.MaxPool2d, [3, 2, 1]] # 8-P2/4
+  - [8, 1, Blocks, [64, BasicBlock, 2, 2, 'relu']] # 9-X P2/4
+  - [-1, 1, Blocks, [128, BasicBlock, 2, 3, 'relu']] # 10-X P3/8
+  - [-1, 1, Blocks, [256, BasicBlock, 2, 4, 'relu']] # 11-X P4/16
+  - [-1, 1, Blocks, [512, BasicBlock, 2, 5, 'relu']] # 12-X P5/32
+  - [[2, 10], 1, Concat, [1]] # 13 P3 RGB(256)+X(128)
+  - [-1, 1, Conv, [256, 1, 1]] # 14 Fused P3
+  - [[3, 11], 1, Concat, [1]] # 15 P4 RGB(256)+X(256)
+  - [-1, 1, Conv, [256, 1, 1]] # 16 Fused P4
+  - [[4, 12], 1, Concat, [1]] # 17 P5 RGB(256)+X(512)
+  - [-1, 1, Conv, [512, 1, 1]] # 18 Fused P5
+
+head:
+  - [18, 1, Conv, [256, 1, 1, None, 1, 1, False]] # 19 input_proj.2
+  - [-1, 1, AIFI, [1024, 8]] # 20
+  - [-1, 1, Conv, [256, 1, 1]] # 21 Y5
+
+  - [-1, 1, nn.Upsample, [None, 2, 'nearest']] # 22
+  - [16, 1, Conv, [256, 1, 1, None, 1, 1, False]] # 23 input_proj.1
+  - [[-2, -1], 1, Concat, [1]] # 24
+  - [-1, 3, RepC3, [256, 0.5]] # 25
+  - [-1, 1, Conv, [256, 1, 1]] # 26 Y4
+
+  - [-1, 1, nn.Upsample, [None, 2, 'nearest']] # 27
+  - [14, 1, Conv, [256, 1, 1, None, 1, 1, False]] # 28 input_proj.0
+  - [[-2, -1], 1, Concat, [1]] # 29
+  - [-1, 3, RepC3, [256, 0.5]] # 30 P3
+
+  - [-1, 1, Conv, [256, 3, 2]] # 31
+  - [[-1, 26], 1, Concat, [1]] # 32
+  - [-1, 3, RepC3, [256, 0.5]] # 33 P4
+
+  - [-1, 1, Conv, [256, 3, 2]] # 34
+  - [[-1, 21], 1, Concat, [1]] # 35
+  - [-1, 3, RepC3, [256, 0.5]] # 36 P5
+
+  - [[30, 33, 36], 1, RTDETRDecoder, [nc, 256, 300, 4, 8, 3]]

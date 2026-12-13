@@ -1,0 +1,21 @@
+# Ultralytics 🚀 AGPL-3.0 License - https://ultralytics.com/license
+# YOLOMMtrack 数据集示例（v1.0）
+
+path: /path/to/mmtrack_ds
+train: images/train
+val: images/val
+
+modality:
+  rgb: images
+  thermal: images_thermal
+modality_used: ["rgb", "thermal"]
+
+# 轨迹真值根目录：<tracks>/<split>/<seq>.txt
+tracks: tracks
+# 帧目录序列帧率；视频序列读文件，此键为兜底
+fps: 30
+
+nc: 2
+names:
+  0: person
+  1: car
